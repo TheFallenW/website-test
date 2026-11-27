@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sensor Cockpit</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23c4161c'/%3E%3Cpath d='M6 21h5l3-9 4 13 3-7h5' fill='none' stroke='white' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <header class="hdr">
+    <button class="hdr-sensor" id="sensor-pick" title="Sensor wählen">
+      <div class="sensor-img" id="sensor-img"></div>
+      <div class="sensor-txt"><span class="lbl">Aktueller Sensor</span><b id="sensor-name">Suche Sensoren …</b><span id="sensor-sub" class="sub"></span></div>
+      <i data-icon="chevron" class="chev"></i>
+    </button>
+    <div class="hdr-right">
+      <span id="rec-pill" class="pill pill-rec hidden"></span>
+      <div class="brand" id="brand"><img id="brand-logo" alt="" class="hidden"><div><b>Sensor Cockpit</b><span>für Micro-Epsilon-Sensoren</span></div></div>
+    </div>
+  </header>
+  <nav class="tabs" id="nav">
+    <a href="#/" data-view="live"><i data-icon="wave"></i>Datenaufnahme</a>
+    <a href="#/einzel" data-view="single"><i data-icon="target"></i>Einzelwert</a>
+    <a href="#/dauer" data-view="continuous"><i data-icon="clock"></i>Dauermessung</a>
+    <a href="#/archiv" data-view="archive"><i data-icon="folder"></i>Archiv &amp; Export</a>
+    <a href="#/einstellungen" data-view="settings"><i data-icon="gear"></i>Einstellungen</a>
+    <a href="#/info" data-view="help"><i data-icon="help"></i>Info</a>
+  </nav>
+  <main id="view" tabindex="-1"></main>
+  <footer class="statusbar" id="statusbar"><span class="dot grey"></span>Verbinde …</footer>
+  <div id="sensor-menu" class="menu hidden"></div>
+  <div id="toasts" aria-live="polite"></div>
+  <div id="modal" class="modal hidden" role="dialog" aria-modal="true"><div class="modal-box" id="modal-box"></div></div>
+  <script src="/chart.js"></script>
+  <script src="/sensors.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>

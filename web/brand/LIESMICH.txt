@@ -1,0 +1,9 @@
+Hier koennen offizielle Bilder abgelegt werden (werden automatisch verwendet):
+
+  logo.svg oder logo.png       Firmenlogo oben rechts (z. B. das Micro-Epsilon-Logo, sofern ihr es verwenden duerft)
+  sensor-laser.png             Bild fuer Laser-Abstandssensoren (optoNCDT)
+  sensor-capacitive.png        Bild fuer kapazitive Sensoren (capaNCDT)
+  sensor-thermo.png            Bild fuer Pyrometer (thermoMETER)
+
+Ohne diese Dateien zeigt der Messplatz eigene, schlichte Zeichnungen.
+Die Hausfarbe steht in web/app.css ganz oben (--brand).
