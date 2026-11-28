@@ -248,7 +248,7 @@ class ApiTest(unittest.TestCase):
         deadline = time.time() + 10
         while time.time() < deadline:
             devs = cls.call("GET", "/api/devices")["devices"]
-            if len(devs) == 5 and all(d["status"] == "verbunden" for d in devs):
+            if len(devs) == 6 and all(d["status"] == "verbunden" for d in devs):
                 break
             time.sleep(0.2)
         time.sleep(1.0)
@@ -270,7 +270,7 @@ class ApiTest(unittest.TestCase):
 
     def test_status_and_index(self):
         st = self.call("GET", "/api/status")
-        self.assertEqual(st["devices"]["connected"], 5)   # 4 Demo-Sensoren + Demo-Dicke
+        self.assertEqual(st["devices"]["connected"], 6)   # 5 Demo-Sensoren + Demo-Dicke
         self.assertIn("GET /api/devices", self.call("GET", "/api")["endpoints"])
 
     def test_single_measurement_series(self):
@@ -447,3 +447,47 @@ class NewFeaturesApiTest(ApiTest):
             self.call("PATCH", "/api/config", {"ai": {"api_key_clear": True}})
             self.app.ai_url = ai.API_URL
             fake.httpd.shutdown()
+
+
+class AccessTest(ApiTest):
+    """Zugangsschutz: fremde Webseiten und Zugriffe aus dem Netz brauchen den Schlüssel."""
+
+    def test_status_and_index(self):  # bereits in ApiTest
+        pass
+
+    test_single_measurement_series = test_recording_via_api = test_status_and_index
+
+    def _status(self, headers):
+        req = urllib.request.Request(self.base + "/api/status", headers=headers)
+        try:
+            with urllib.request.urlopen(req, timeout=5) as r:
+                return r.status
+        except urllib.error.HTTPError as exc:
+            return exc.code
+
+    def test_foreign_origin_needs_token(self):
+        token = self.app.config.get("access_token")
+        self.assertTrue(token)
+        self.assertEqual(self._status({}), 200)
+        self.assertEqual(self._status({"Origin": self.base}), 200)                       # eigene Seite
+        self.assertEqual(self._status({"Origin": "http://evil.example"}), 401)          # fremde Webseite
+        self.assertEqual(self._status({"Origin": "http://evil.example", "X-Token": "x"}), 401)
+        self.assertEqual(self._status({"Origin": "http://evil.example", "X-Token": token}), 200)
+        self.assertNotIn(token, json.dumps(self.call("GET", "/api/config")))           # nie an den Browser
+
+    def test_line_api_flow(self):
+        r = self.call("POST", "/api/line/start", {"recipe_id": "demo-bolzen", "batch": "T-1"})
+        time.sleep(3)
+        st = self.call("GET", "/api/line")
+        self.assertTrue(st["running"])
+        self.assertGreater(st["kpis"]["parts"], 2)
+        pair = self.call("GET", "/api/line/pair")
+        self.assertIn("<svg", pair["qr_svg"])
+        self.call("POST", "/api/line/stop")
+        m = self.call("GET", f"/api/measurements/{r['id']}")
+        self.assertEqual(m["kind"], "line")
+        self.assertGreater(len(m["line"]["parts"]), 2)
+        report, _ = self.call("GET", f"/api/measurements/{r['id']}/report", raw=True)
+        self.assertIn("Chargenbericht".encode(), report)
+        csv, _ = self.call("GET", f"/api/measurements/{r['id']}/export.csv", raw=True)
+        self.assertIn("i.O.".encode(), csv)

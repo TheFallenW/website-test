@@ -21,6 +21,8 @@ DEMO_DEVICES = {
                        serial="DEMO-5500", channels=[Channel("distance", "Abstand", "mm", True, 0.0, 25.0, 3)]),
     "demo-laser-b": dict(name="Laser unten (Demo)", kind="laser", family="optoNCDT 5500", model="ILD5500-25",
                          serial="DEMO-5500-B", channels=[Channel("distance", "Abstand", "mm", True, 0.0, 25.0, 3)]),
+    "demo-line": dict(name="Förderband (Demo)", kind="laser", family="optoNCDT 5500", model="ILD5500-100",
+                      serial="DEMO-5500-L", channels=[Channel("distance", "Abstand", "mm", True, 0.0, 100.0, 3)]),
     "demo-capa": dict(name="Kapazitiv (Demo)", kind="capacitive", family="capaNCDT 6200", model="DT6220 + CS05",
                       serial="DEMO-6220", channels=[Channel("distance", "Abstand", "µm", True, 0.0, 500.0, 2)]),
     "demo-thermo": dict(name="Thermo (Demo)", kind="thermo", family="thermoMETER CT", model="CT-SF22",
@@ -35,6 +37,64 @@ DEMO_DEVICES = {
 # Schwingt das Bauteil, ändern sich beide Abstände gegenläufig – die Dicke bleibt ruhig.
 DEMO_CALC = {"id": "demo-dicke", "name": "Dicke (Demo)", "unit": "mm", "decimals": 3, "formula": "28 - A - B",
              "sources": {"A": "demo-laser/distance", "B": "demo-laser-b/distance"}}
+
+class Conveyor:
+    """Laser 60 mm über einem Förderband, Bolzen mit 12 mm Höhe fahren darunter durch (~1,6 Teile/s).
+
+    Vorführung: "drift" = Werkzeugverschleiß (Höhe steigt langsam), "nio" = ein Ausreißerteil,
+    "streuung" = Prozess streut stärker, "stop" = Band steht 20 s, "reset" = alles normal.
+    """
+
+    BELT, NOMINAL, SIGMA = 60.0, 12.0, 0.006
+
+    def __init__(self, rng: random.Random) -> None:
+        self.rng = rng
+        self.part: Optional[dict[str, float]] = None
+        self.t_next = 0.0
+        self.drift_t0: Optional[float] = None
+        self.drift_size = 1.0
+        self.nio_pending = 0
+        self.scatter_until = 0.0
+        self.stop_until = 0.0
+
+    def inject(self, kind: str, now: float, size: float = 1.0) -> None:
+        if kind == "reset":
+            self.drift_t0, self.nio_pending, self.scatter_until, self.stop_until = None, 0, 0.0, 0.0
+        elif kind in ("drift", "spike"):
+            self.drift_t0, self.drift_size = now, size
+        elif kind == "nio":
+            self.nio_pending += max(1, int(size))
+        elif kind == "streuung":
+            self.scatter_until = now + 45
+        elif kind in ("stop", "dropout"):
+            self.stop_until = now + 20
+        else:
+            raise DriverError(f"Unbekanntes Demo-Ereignis {kind}")
+
+    def _height(self, t: float) -> float:
+        h = self.NOMINAL + self.rng.gauss(0, self.SIGMA * (3.5 if t < self.scatter_until else 1.0))
+        if self.drift_t0 is not None:                       # Verschleiß: +0,05 mm in 90 s, dann bleibt es so
+            h += 0.05 * self.drift_size * min((t - self.drift_t0) / 90.0, 1.0)
+        if self.nio_pending:
+            self.nio_pending -= 1
+            h += self.rng.choice((-1, 1)) * self.rng.uniform(0.07, 0.12)
+        return h
+
+    def sample(self, t: float) -> float:
+        g = self.rng.gauss
+        if self.part and t > self.part["t1"]:
+            self.part = None
+        if self.part is None and t >= self.t_next and t >= self.stop_until:
+            length = self.rng.uniform(0.28, 0.34)
+            self.part = {"t0": t, "t1": t + length, "h": self._height(t)}
+            self.t_next = t + length + self.rng.uniform(0.25, 0.4)
+        if self.part:
+            p = self.part
+            frac = (t - p["t0"]) / (p["t1"] - p["t0"])
+            edge = min(1.0, frac / 0.08, (1 - frac) / 0.08)    # Kanten: Übergang Band -> Teil
+            return self.BELT - p["h"] * max(0.0, edge) + g(0, 0.002)
+        return self.BELT + g(0, 0.004)                        # Bandoberfläche
+
 
 # beide Demo-Laser sehen dasselbe Bauteil: gemeinsame Ereignisse (Stoß, Drift, Signalverlust)
 _LASER_EVENTS: list[dict[str, Any]] = []
@@ -57,7 +117,8 @@ class DemoDriver(Driver):
         super().__init__(info)
         self._t_last: Optional[float] = None
         self._rng = random.Random(hash(info.id) & 0xFFFF)
-        self._events: list[dict[str, Any]] = _LASER_EVENTS if info.kind == "laser" else []
+        self._events: list[dict[str, Any]] = _LASER_EVENTS if info.id in ("demo-laser", "demo-laser-b") else []
+        self._conveyor = Conveyor(self._rng) if info.id == "demo-line" else None
         self._next_auto = time.time() + self._rng.uniform(20, 40)
         self._values = {"emissivity": 0.95, "transmission": 1.0, "laser_power": "voll"}
         self._phase = self._rng.uniform(0, 6.28)
@@ -78,6 +139,9 @@ class DemoDriver(Driver):
 
     def inject(self, kind: str, **params: Any) -> None:
         now = time.time()
+        if self._conveyor is not None:
+            self._conveyor.inject(kind, now, float(params.get("size", 1.0)))
+            return
         if kind not in ("spike", "drift", "dropout", "reset"):
             raise DriverError(f"Unbekanntes Demo-Ereignis {kind}")
         if kind == "reset":
@@ -126,6 +190,11 @@ class DemoDriver(Driver):
     def _sample(self, t: float) -> dict[str, Optional[float]]:
         g, ph = self._rng.gauss, self._phase
         kind = self.info.kind
+        if self._conveyor is not None:
+            if self._values["laser_power"] == "aus":
+                self.last_invalid_reason = "Laser ist ausgeschaltet"
+                return {"distance": None}
+            return {"distance": self._conveyor.sample(t)}
         if kind == "laser":
             off, invalid = self._event_effect(t, 0.5)
             if self._values["laser_power"] == "aus":

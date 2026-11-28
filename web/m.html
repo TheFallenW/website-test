@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#c4161c">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Linie – Sensor Cockpit</title>
+<style>
+  :root { --brand: #c4161c; --ok: #16a34a; --warn: #f59e0b; --bad: #dc2626; --text: #111827; --muted: #6b7280; --line: #e5e7eb; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: -apple-system, "Segoe UI", Roboto, Inter, sans-serif; color: var(--text); background: #f4f5f7; -webkit-tap-highlight-color: transparent; }
+  header { background: #fff; border-top: 4px solid var(--brand); padding: 12px 16px; display: flex; justify-content: space-between; align-items: center; }
+  header b { color: var(--brand); } header span { font-size: 12px; color: var(--muted); }
+  main { padding: 12px; display: flex; flex-direction: column; gap: 10px; padding-bottom: 40px; }
+  .status { border-radius: 16px; padding: 18px; color: #fff; background: #9aa0a6; }
+  .status.ok { background: var(--ok); } .status.warn { background: var(--warn); color: #3b2200; } .status.act { background: var(--bad); } .status.off { background: #9aa0a6; }
+  .status .big { font-size: 30px; font-weight: 700; } .status .sub { font-size: 14px; opacity: .92; margin-top: 4px; line-height: 1.35; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .tile { background: #fff; border-radius: 12px; padding: 10px 12px; border: 1px solid var(--line); }
+  .tile span { display: block; font-size: 12px; color: var(--muted); } .tile b { font-size: 22px; font-variant-numeric: tabular-nums; }
+  .tile b.bad { color: var(--bad); } .tile b.warn { color: #b45309; }
+  .card { background: #fff; border-radius: 12px; padding: 12px; border: 1px solid var(--line); }
+  .alarm { border-left: 5px solid var(--warn); padding: 8px 10px; margin: 8px 0; background: #fffbeb; border-radius: 8px; }
+  .alarm.act { border-color: var(--bad); background: #fff1f1; }
+  .alarm b { display: block; } .alarm small { color: var(--muted); }
+  button { font: inherit; border: 0; border-radius: 10px; padding: 12px 16px; font-weight: 600; background: #eef0f3; color: var(--text); }
+  button.primary { background: var(--brand); color: #fff; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+  textarea, input { width: 100%; font: inherit; padding: 10px; border: 1px solid var(--line); border-radius: 10px; }
+  .muted { color: var(--muted); font-size: 13px; }
+  .banner { background: #111827; color: #fff; padding: 8px 12px; border-radius: 10px; font-size: 13px; }
+  .hidden { display: none !important; }
+  /* Vollbild-Alarm */
+  #flash { position: fixed; inset: 0; z-index: 10; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; padding: 24px; text-align: center; }
+  #flash.warn { background: #facc15; color: #3b2200; } #flash.act { background: #dc2626; color: #fff; }
+  #flash.blink { animation: fl .7s steps(2) infinite; }
+  @keyframes fl { 50% { filter: brightness(1.35); } }
+  #flash svg { width: 140px; height: 140px; }
+  #flash h1 { margin: 0; font-size: 34px; letter-spacing: .5px; } #flash p { margin: 0; font-size: 18px; line-height: 1.4; max-width: 560px; }
+  #flash button { background: rgba(255,255,255,.92); color: #111827; font-size: 18px; padding: 14px 22px; }
+  #start { position: fixed; inset: 0; z-index: 20; background: #fff; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; padding: 24px; text-align: center; }
+</style>
+</head>
+<body>
+<div id="start">
+  <svg viewBox="0 0 32 32" width="64" height="64"><rect width="32" height="32" rx="7" fill="#c4161c"/><path d="M6 21h5l3-9 4 13 3-7h5" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+  <h2 style="margin:0">Linienüberwachung</h2>
+  <p class="muted" id="start-txt">Einmal tippen, damit das Handy bei einer Meldung Ton und Vibration ausgeben darf.</p>
+  <button class="primary" id="go" style="font-size:18px">Überwachung starten</button>
+</div>
+<header><div><b>Sensor Cockpit</b> · Linie</div><span id="conn">verbinde …</span></header>
+<main>
+  <div class="banner hidden" id="banner"></div>
+  <div class="status off" id="status"><div class="big">–</div><div class="sub"></div></div>
+  <div class="grid">
+    <div class="tile"><span>Ppk (letzte 125)</span><b id="ppk">–</b></div>
+    <div class="tile"><span id="quote-l">NIO-Quote Charge</span><b id="quote">–</b></div>
+    <div class="tile"><span>Letztes Teil</span><b id="last">–</b></div>
+    <div class="tile"><span>Teile / NIO</span><b id="cnt">–</b></div>
+  </div>
+  <div class="card hidden" id="prog"></div>
+  <div class="card"><b>Offene Meldungen</b><div id="alarms" class="muted">keine</div></div>
+  <div class="card"><div class="muted" id="caps"></div>
+    <div class="row"><button id="test">Testalarm</button><button id="mute">Ton aus</button></div></div>
+</main>
+<div id="flash" class="hidden">
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M12 3 2 20h20z"/><path d="M12 10v4M12 17v.5" stroke-linecap="round"/></svg>
+  <h1 id="f-title"></h1><p id="f-msg"></p><p id="f-meta" style="font-size:14px;opacity:.85"></p>
+  <div class="row" style="justify-content:center"><button id="f-seen">Gesehen</button><button id="f-ack">Quittieren …</button></div>
+</div>
+<script>
+"use strict";
+// Zugangsschlüssel aus dem QR-Code merken und aus der Adresszeile entfernen (nicht im Bildschirmfoto sichtbar)
+const qs = new URLSearchParams(location.search);
+if (qs.get("t")) { localStorage.setItem("mp-token", qs.get("t")); history.replaceState(null, "", location.pathname); }
+const TOKEN = localStorage.getItem("mp-token") || "";
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const num = (v, d) => v == null || !isFinite(v) ? "–" : Number(v).toLocaleString("de-DE", { minimumFractionDigits: d, maximumFractionDigits: d });
+const tm = (t) => new Date(t * 1000).toLocaleTimeString("de-DE");
+const RULE = { lage_eg: "Eingriffsgrenze", lage_2v3: "2 von 3 über Warngrenze", lage_wg: "Warngrenze", lauf: "Lauf", trend: "Trend", streuung: "Streuung",
+  ppk: "Prozessleistung", nio_quote: "NIO-Quote Charge", nio_folge: "NIO in Folge", prognose: "Prognose", signal: "Sensor", test: "Test" };
+async function api(method, path, body) {
+  const r = await fetch(path, { method, headers: { "X-Token": TOKEN, ...(body ? { "Content-Type": "application/json" } : {}) }, body: body ? JSON.stringify(body) : undefined });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.error || `Fehler ${r.status}`);
+  return d;
+}
+
+// -- Ton, Vibration, Taschenlampe ---------------------------------------------------------------
+let audio = null, muted = false, beepTimer = null, torch = null, torchTimer = null, current = null;
+function beepStart(level) {
+  beepStop();
+  if (muted || !audio) return;
+  const once = () => {
+    const o = audio.createOscillator(), g = audio.createGain();
+    o.type = "square"; o.frequency.value = level === "act" ? 1100 : 760;
+    g.gain.value = 0.18; o.connect(g); g.connect(audio.destination);
+    o.start(); o.stop(audio.currentTime + (level === "act" ? 0.35 : 0.2));
+  };
+  once(); beepTimer = setInterval(once, level === "act" ? 700 : 1600);
+}
+function beepStop() { if (beepTimer) clearInterval(beepTimer); beepTimer = null; }
+function vibrate(level) { if (navigator.vibrate) navigator.vibrate(level === "act" ? [400, 150, 400, 150, 800] : [250, 200, 250]); }
+// Taschenlampe: nur möglich über HTTPS und auf Android (Chrome). Über das normale WLAN (HTTP) lehnt der Browser ab.
+async function torchInit() {
+  if (!window.isSecureContext || !navigator.mediaDevices) return "Taschenlampe: nur über HTTPS möglich";
+  try {
+    const st = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
+    const track = st.getVideoTracks()[0];
+    if (!(track.getCapabilities && track.getCapabilities().torch)) { track.stop(); return "Taschenlampe: von diesem Handy nicht unterstützt"; }
+    torch = track; return "Taschenlampe: bereit";
+  } catch (e) { return "Taschenlampe: nicht erlaubt"; }
+}
+function torchBlink(on) {
+  if (!torch) return;
+  clearInterval(torchTimer); torchTimer = null;
+  let s = false;
+  if (on) torchTimer = setInterval(() => { s = !s; torch.applyConstraints({ advanced: [{ torch: s }] }).catch(() => {}); }, 350);
+  else torch.applyConstraints({ advanced: [{ torch: false }] }).catch(() => {});
+}
+let wake = null;
+async function keepAwake() { try { if (navigator.wakeLock) wake = await navigator.wakeLock.request("screen"); } catch (e) { /* nur über HTTPS */ } }
+
+function flash(a) {
+  current = a;
+  const f = $("#flash");
+  f.className = `${a.level} blink`;
+  $("#f-title").textContent = a.level === "act" ? "EINGREIFEN" : "WARNUNG";
+  $("#f-msg").textContent = a.message;
+  $("#f-meta").textContent = `${a.recipe || ""}${a.batch ? " · Charge " + a.batch : ""} · ${tm(a.t)}`;
+  $("#f-ack").classList.toggle("hidden", !a.id);
+  vibrate(a.level); beepStart(a.level); torchBlink(true);
+}
+function unflash() { $("#flash").className = "hidden"; beepStop(); torchBlink(false); if (navigator.vibrate) navigator.vibrate(0); }
+$("#f-seen").onclick = unflash;
+$("#f-ack").onclick = () => { unflash(); ackForm(current); };
+$("#mute").onclick = () => { muted = !muted; $("#mute").textContent = muted ? "Ton an" : "Ton aus"; if (muted) beepStop(); };
+$("#test").onclick = () => api("POST", "/api/line/test", { level: "warn" }).catch((e) => alert(e.message));
+
+function ackForm(a) {
+  if (!a || !a.id) return;
+  const note = prompt(`Quittieren: ${a.message}\n\nWas wurde getan?`, "Geprüft");
+  if (!note) return;
+  const by = localStorage.getItem("mp-ack-by") || prompt("Name / Kürzel:", "") || "";
+  localStorage.setItem("mp-ack-by", by);
+  api("POST", `/api/line/alarms/${a.id}/ack`, { note, by: by + " (Handy)" }).then(load).catch((e) => alert(e.message));
+}
+
+// -- Anzeige -------------------------------------------------------------------------------------
+let state = null;
+function render(l) {
+  state = l;
+  const st = $("#status");
+  if (!l.running) { st.className = "status off"; st.innerHTML = '<div class="big">Linie steht</div><div class="sub">Keine Linienprüfung aktiv.</div>'; $("#alarms").textContent = "keine"; return; }
+  const r = l.recipe, k = l.kpis, vor = l.phase === "vorlauf";
+  const txt = { ok: vor ? "Vorlauf läuft" : "Prozess stabil", warn: "Warnung", act: "Eingreifen" }[l.status];
+  const sub = vor && l.status === "ok" ? `Grenzen werden berechnet: ${l.vorlauf_done}/${r.vorlauf} Stichproben` : l.conditions[0] ? l.conditions[0].message : l.status !== "ok" ? "Wieder im Regelbereich – Meldung bitte quittieren" : "Alle Regeln erfüllt";
+  st.className = `status ${l.status}`;
+  st.innerHTML = `<div class="big">${txt}</div><div class="sub">${esc(r.name)} · ${esc(sub)}</div>`;
+  $("#ppk").textContent = num(k.ppk, 2); $("#ppk").className = k.ppk == null ? "" : k.ppk < 1 ? "bad" : k.ppk < 1.33 ? "warn" : "";
+  $("#quote-l").textContent = `NIO-Quote Charge ${l.batch.name}`; $("#quote").textContent = `${num(l.batch.pct, 2)} %`;
+  $("#last").textContent = k.last == null ? "–" : `${num(k.last, r.decimals)} ${r.unit}`; $("#last").className = k.last_ok === false ? "bad" : "";
+  $("#cnt").textContent = `${k.parts} / ${k.nio}`;
+  $("#prog").classList.toggle("hidden", !l.prognosis); if (l.prognosis) $("#prog").textContent = l.prognosis.text;
+  $("#alarms").innerHTML = !l.open_alarms.length ? "keine" : l.open_alarms.slice(0, 3).map((a) => `<div class="alarm ${a.level}"><b>${a.level === "act" ? "Eingreifen" : "Warnung"} · ${esc(RULE[a.rule] || a.rule)}</b>${esc(a.message)}<br><small>${tm(a.t)}</small>
+    <div class="row"><button data-id="${a.id}">Quittieren</button></div></div>`).join("") + (l.open_alarms.length > 3 ? `<div class="muted">+ ${l.open_alarms.length - 3} weitere – im Cockpit unter „Alle Meldungen“</div>` : "");
+  document.querySelectorAll("#alarms button[data-id]").forEach((b) => b.onclick = () => ackForm(l.open_alarms.find((a) => a.id === +b.dataset.id)));
+}
+function load() { return api("GET", "/api/line").then(render).catch((e) => { if (/Zugang/.test(e.message)) noAccess(); }); }
+function noAccess() { $("#banner").textContent = "Kein Zugang – bitte den QR-Code im Cockpit (Linie → Handy) neu scannen."; $("#banner").classList.remove("hidden"); }
+
+function connect() {
+  const es = new EventSource(`/api/stream?topics=line&t=${encodeURIComponent(TOKEN)}`);
+  es.addEventListener("hello", () => { $("#conn").textContent = "verbunden"; $("#banner").classList.add("hidden"); });
+  es.addEventListener("line", (e) => render(JSON.parse(e.data)));
+  es.addEventListener("line_alarm", (e) => { const a = JSON.parse(e.data); flash(a); if ("Notification" in window && Notification.permission === "granted" && document.hidden) new Notification(a.level === "act" ? "EINGREIFEN" : "Warnung", { body: a.message }); });
+  es.addEventListener("line_ack", () => load());
+  es.onerror = () => { $("#conn").textContent = "getrennt – verbinde neu …"; fetch("/api/line", { headers: { "X-Token": TOKEN } }).then((r) => { if (r.status === 401) { es.close(); noAccess(); } }).catch(() => {}); };
+}
+$("#go").onclick = async () => {
+  $("#start").classList.add("hidden");
+  try { audio = new (window.AudioContext || window.webkitAudioContext)(); audio.resume().catch(() => {}); } catch (e) { audio = null; }
+  vibrate("warn");
+  const t = await torchInit();
+  keepAwake();
+  $("#caps").textContent = `Ton: ${audio ? "an" : "nicht verfügbar"} · Vibration: ${navigator.vibrate ? "an" : "nicht verfügbar (iPhone)"} · ${t}. Für Meldungen bei gesperrtem Handy: ntfy-App (im Cockpit unter Linie → Handy).`;
+};
+const LOCAL = ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
+if (!TOKEN && !LOCAL) $("#start-txt").textContent = "Diese Seite bitte über den QR-Code im Cockpit öffnen (Linie → Handy koppeln).";
+load(); connect();
+</script>
+</body>
+</html>

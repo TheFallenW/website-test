@@ -21,7 +21,9 @@ vom losesten zum engsten. Alle sind stabil versioniert (`api_version: 1` in `/ap
 
 ## 2. REST-API und Live-Datenstrom
 
-Basis `http://localhost:8080`, JSON, CORS offen (auch aus anderen Web-Apps nutzbar).
+Basis `http://localhost:8080`, JSON. **Zugangsschlüssel:** Vom eigenen PC aus ohne Schlüssel. Aus dem Netz
+oder aus einer anderen Web-App (fremder `Origin`) mit Kopfzeile `X-Token: <schlüssel>` oder `?t=<schlüssel>`
+(Schlüssel: `access_token` in `data/config.json` bzw. im QR-Code unter *Linie → Handy*).
 Liste aller Endpunkte: `GET /api`. Fehler kommen als `{"error": "lesbarer Text"}` mit HTTP-Status.
 
 ### Sensoren
@@ -147,3 +149,21 @@ Ein berechneter Kanal ist ein normales Gerät mit `kind: "calc"` und dem Kanal `
 Live-Werte, Grenzwerte, Aufnahmen und Exporte funktionieren also genau wie bei echten Sensoren.
 Die Formel wird sicher übersetzt (eigener Parser, kein `eval`): erlaubt sind Zahlen, Variablen,
 `+ - * / ^`, Klammern sowie `abs, min, max, sqrt, mean`.
+
+## 6. Linienprüfung
+
+| Methode | Pfad | Zweck |
+|---|---|---|
+| GET | `/api/line` | Zustand: `status` (`ok`/`warn`/`act`), Kennzahlen, Grenzen, Stichproben, offene Meldungen, Charge |
+| GET/POST | `/api/line/recipes` | Bauteiltypen lesen / anlegen oder ändern (Toleranz, Sensor, Auslöseschwelle, n, Vorlauf, Charge, p0 …) |
+| DELETE | `/api/line/recipes/{id}` | Bauteiltyp löschen |
+| POST | `/api/line/start` | `{"recipe_id", "batch"?}` – Linie starten (automatischer Wechsel z. B. aus dem MES) |
+| POST | `/api/line/stop` | stoppen, Ergebnis liegt im Archiv (`kind: "line"`) |
+| POST | `/api/line/batch` | `{"name"}` neue Charge |
+| POST | `/api/line/relimit` | Grenzen mit neuem Vorlauf neu berechnen |
+| POST | `/api/line/alarms/{id}/ack` | `{"note", "by"}` quittieren |
+| GET | `/api/measurements/{id}/report` | Chargenbericht (HTML/PDF) |
+| GET | `/api/stream?topics=line` | schlanker Live-Strom nur mit `line` (jede Sekunde) und `line_alarm`, `line_part`, `line_batch`, `line_ack` |
+
+Jede Meldung geht zusätzlich an den Webhook (`"type": "line_alarm"`) – damit lässt sich z. B. eine
+Signalsäule oder eine SPS ansteuern.

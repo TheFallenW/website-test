@@ -12,6 +12,7 @@ class Chart {
       emptyText: "Noch keine Messwerte", maxPoints: 4000 }, opts);
     this.series = [];          // {id, name, unit, color, decimals, points:[[t,v]], envelope:[[t,min,max]], hidden, axis}
     this.limits = [];          // {low, high, axis}
+    this.hlines = [];          // {y, axis, color, dash, label} – z. B. Warn- und Eingriffsgrenzen einer Regelkarte
     this.events = [];          // {t0, t1, label}
     this.view = null;          // {t0, t1} beim Zoomen
     this.paused = false;
@@ -139,6 +140,9 @@ class Chart {
           if (v > lo - (hi - lo) * 2 && v < hi + (hi - lo) * 2) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
         }
       }
+      for (const hl of this.hlines.filter((l) => l.axis === a)) if (hl.y != null && isFinite(hl.y) && (isFinite(lo) || true)) {
+        lo = Math.min(isFinite(lo) ? lo : hl.y, hl.y); hi = Math.max(isFinite(hi) ? hi : hl.y, hl.y);
+      }
       if (!isFinite(lo)) { lo = 0; hi = 1; }
       const pad = (hi - lo) * 0.1 || Math.abs(hi) * 0.001 || 0.001;
       scales[a] = { lo: lo - pad, hi: hi + pad };
@@ -193,6 +197,15 @@ class Chart {
       const t = t0 + span * i / 5, x = xOf(t);
       ctx.fillText(this.opts.xFormat ? this.opts.xFormat(t) : fmtTime(t, span), Math.min(Math.max(x, L + 24), L + PW - 24), H - 8);
     }
+    // Linien der Regelkarte (mit Beschriftung rechts im Diagramm)
+    for (const hl of this.hlines) {
+      if (!scales[hl.axis] || hl.y == null) continue;
+      const y = yOf(hl.axis, hl.y);
+      ctx.save(); ctx.setLineDash(hl.dash ? [6, 4] : []); ctx.strokeStyle = hl.color; ctx.lineWidth = hl.width || 1.4;
+      ctx.beginPath(); ctx.moveTo(L, y); ctx.lineTo(L + PW, y); ctx.stroke();
+      if (hl.label) { ctx.setLineDash([]); ctx.fillStyle = hl.color; ctx.textAlign = "right"; ctx.font = "600 10.5px Inter, 'Segoe UI', sans-serif"; ctx.fillText(hl.label, L + PW - 4, y - 4); }
+      ctx.restore();
+    }
     // Grenzlinien
     ctx.setLineDash([5, 4]); ctx.strokeStyle = "#dc2626";
     for (const lim of this.limits) for (const v of [lim.low, lim.high]) {
@@ -235,8 +248,8 @@ class Chart {
           if (p[1] == null || p[0] < t0 || p[0] > t1) continue;
           const lim = this.limits.find((l) => l.axis === s.axis) || {};
           const bad = (lim.low != null && p[1] < lim.low) || (lim.high != null && p[1] > lim.high);
-          ctx.fillStyle = bad ? "#dc2626" : s.color;
-          ctx.beginPath(); ctx.arc(xOf(p[0]), yOf(s.axis, p[1]), 5, 0, 7); ctx.fill();
+          ctx.fillStyle = s.markerColor ? s.markerColor(p[1], p) : bad ? "#dc2626" : s.color;
+          ctx.beginPath(); ctx.arc(xOf(p[0]), yOf(s.axis, p[1]), s.markerSize || 5, 0, 7); ctx.fill();
           ctx.strokeStyle = "#fff"; ctx.lineWidth = 1.5; ctx.stroke();
         }
       }

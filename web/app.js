@@ -9,6 +9,7 @@ const S = {
   live: {},                 // live[devId][channel] = [[t, v], ...] (letzte 15 min, im Browser)
   liveSubs: new Set(), deviceSubs: new Set(), eventSubs: new Set(),
   feed: [], cleanup: [], offset: 0, started: Date.now(), connected: false,
+  line: null, lineSubs: new Set(),
 };
 window.serverNow = () => Date.now() / 1000 + S.offset;
 
@@ -26,7 +27,7 @@ function dur(s) {
 }
 const KIND = { laser: { label: "Laser-Abstand", icon: "laser" }, capacitive: { label: "Kapazitiv", icon: "capa" }, thermo: { label: "Temperatur", icon: "thermo" }, calc: { label: "Berechnet", icon: "bolt" } };
 const RULES = { limit: "Grenzwert", spike: "Großer Ausschlag", deviation: "Abweichung vom Startwert", signal: "Signalverlust" };
-const KIND_LABEL = { continuous: "Dauermessung", single: "Einzelmessreihe", msa: "Fähigkeitsstudie" };
+const KIND_LABEL = { continuous: "Dauermessung", single: "Einzelmessreihe", msa: "Fähigkeitsstudie", line: "Linienprüfung" };
 const VERDICT_MSA = { green: "Messmittel fähig", yellow: "Studie noch nicht abgeschlossen", red: "Messmittel nicht fähig" };
 const VERDICT = { green: ["In Ordnung", "Alles im grünen Bereich"], yellow: ["Beobachten", "Im Blick behalten"], red: ["Handlungsbedarf", "Handlungsbedarf"] };
 
@@ -85,7 +86,9 @@ const ICONS = {
   zero: '<circle cx="12" cy="12" r="8"/><path d="M8 12h8"/>', zoom: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5M8 11h6"/>',
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/>', warn: '<path d="M12 3 2 20h20z"/><path d="M12 10v4M12 17v.5"/>',
   back: '<path d="M15 5l-7 7 7 7"/>', chevron: '<path d="m6 9 6 6 6-6"/>', table: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M9 4v16"/>',
-  bolt: '<path d="M13 2 4 14h7l-1 8 9-12h-7z"/>', check: '<path d="m5 12 5 5 9-10"/>', edit: '<path d="M4 20h4L19 9l-4-4L4 16z"/>',
+  bolt: '<path d="M13 2 4 14h7l-1 8 9-12h-7z"/>',
+  line: '<path d="M2 17h20M4 17l2 3M20 17l-2 3"/><rect x="5" y="10" width="5" height="7" rx="1"/><rect x="13" y="12" width="5" height="5" rx="1"/><path d="M12 2v5M10 5l2 2 2-2"/>',
+  phone: '<rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/>', bell: '<path d="M6 16V11a6 6 0 1 1 12 0v5l2 2H4z"/><path d="M10 20a2 2 0 0 0 4 0"/>', check: '<path d="m5 12 5 5 9-10"/>', edit: '<path d="M4 20h4L19 9l-4-4L4 16z"/>',
 };
 function icon(name) { return `<svg viewBox="0 0 24 24" width="100%" height="100%" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">${ICONS[name] || ""}</svg>`; }
 function icons(root = document) { $$("[data-icon]", root).forEach((el) => { if (!el.dataset.done) { el.innerHTML = icon(el.dataset.icon); el.dataset.done = 1; } }); }
@@ -138,6 +141,11 @@ function connect() {
     toast(r.event === "started" ? `Dauermessung gestartet: ${r.name}` : `Dauermessung beendet: ${r.name}`, "ok");
   });
   es.addEventListener("search", (e) => { const s = JSON.parse(e.data); S.searching = !!s.running; });
+  es.addEventListener("line", (e) => { S.line = JSON.parse(e.data); linePill(); S.lineSubs.forEach((f) => f(S.line)); });
+  es.addEventListener("line_alarm", (e) => {
+    const a = JSON.parse(e.data);
+    toast(`${a.level === "act" ? "EINGREIFEN" : "Warnung"} – ${a.message}`, a.level === "act" ? "bad" : "warn");
+  });
   es.onerror = () => { S.connected = false; topbar(); };
 }
 
@@ -198,6 +206,17 @@ function header() {
     <span style="margin-left:auto">${S.devices.filter((x) => x.status === "verbunden").length} Sensor(en) verfügbar</span>`;
 }
 function topbar() { header(); }
+const LINE_STATUS = { ok: ["green", "Prozess stabil"], warn: ["yellow", "Warnung"], act: ["red", "Eingreifen"], off: ["grey", "Linie steht"] };
+function linePill() {
+  const p = $("#line-pill"), l = S.line;
+  if (!p) return;
+  p.classList.toggle("hidden", !l || !l.running);
+  if (!l || !l.running) return;
+  const st = l.phase === "vorlauf" && l.status === "ok" ? ["grey", `Vorlauf ${l.vorlauf_done}/${l.recipe.vorlauf}`] : LINE_STATUS[l.status];
+  p.className = `pill line-pill ${st[0]}`;
+  p.innerHTML = `<span class="dot ${st[0]}"></span>Linie: ${st[1]}${l.open_alarms.length ? ` · ${l.open_alarms.length} offen` : ""}`;
+  p.onclick = () => location.hash = "#/linie";
+}
 
 function renderMenu() {
   const m = $("#sensor-menu");
@@ -222,12 +241,12 @@ document.addEventListener("click", (e) => { if (!e.target.closest("#sensor-menu"
 // Navigation
 // ---------------------------------------------------------------------------
 const VIEWS = {
-  "": ["live", viewLive], einzel: ["single", viewSingle], dauer: ["continuous", viewContinuous], archiv: ["archive", viewArchive],
+  "": ["live", viewLive], einzel: ["single", viewSingle], dauer: ["continuous", viewContinuous], linie: ["line", viewLine], archiv: ["archive", viewArchive],
   messung: ["archive", viewDetail], einstellungen: ["settings", viewSettings], info: ["help", viewHelp], hilfe: ["help", viewHelp],
 };
 function route() {
   S.cleanup.forEach((f) => { try { f(); } catch (e) { /* egal */ } });
-  S.cleanup = []; S.liveSubs.clear(); S.deviceSubs.clear(); S.eventSubs.clear();
+  S.cleanup = []; S.liveSubs.clear(); S.deviceSubs.clear(); S.eventSubs.clear(); S.lineSubs.clear();
   const [path, query] = location.hash.replace(/^#\/?/, "").split("?");
   const [name, arg] = path.split("/");
   const [nav, fn] = VIEWS[name] || VIEWS[""];
@@ -799,6 +818,7 @@ function viewHelp(view) {
     <details class="acc" open><summary>So geht's in 4 Schritten</summary><div class="acc-body">
       <p><b>1. Sensor anstecken.</b> Laser- und kapazitive Sensoren per Ethernet – sie erscheinen nach wenigen Sekunden oben links. Thermo-Sensoren einmal über das Sensormenü (oben links) eintragen.</p>
       <p><b>2. Datenaufnahme.</b> Die Startseite zeigt sofort die Live-Werte des gewählten Sensors. <b>Aufnahme starten</b> speichert alles ins Archiv.</p>
+      <p><b>Linie.</b> Für Sensoren über dem Förderband: Bauteiltyp wählen, <b>Linie starten</b>. Jedes Teil wird automatisch gemessen, die Regelkarte meldet gelb (warnen) oder rot (eingreifen). Handy per QR-Code koppeln für Alarme unterwegs.</p>
       <p><b>3. Einzelwert.</b> Für Stichproben: Bezeichnung eingeben, <b>Messen</b> (oder Leertaste). Jeder Wert wird gemittelt, bewertet und in einer Messreihe gesammelt. Umschalter oben: <b>Prüfmittelfähigkeit</b> (Cg/Cgk).</p>
       <p><b>4. Weitergeben.</b> Im Archiv: <b>Bericht (PDF)</b> für das Management, <b>Präsentationsfolie</b> für PowerPoint, <b>Excel</b> für die Planung.</p></div></details>
     <details class="acc"><summary>Dauermessung und Messprotokoll</summary><div class="acc-body">
@@ -814,6 +834,10 @@ function viewHelp(view) {
       <dt>Mittelung</dt><dd>Mehrere Werte werden zusammengefasst – ruhiger, aber träger.</dd>
       <dt>Mastern / Nullpunkt</dt><dd>Der aktuelle Wert wird zum Bezug, z. B. am Referenzteil.</dd>
       <dt>Peak-to-peak / Spanne</dt><dd>Abstand zwischen kleinstem und größtem Wert.</dd>
+      <dt>Warn- und Eingriffsgrenze</dt><dd>Grenzen auf der Qualitätsregelkarte, berechnet aus der Streuung des eigenen Prozesses (nicht aus der Toleranz): Warngrenze ±2σ, Eingriffsgrenze ±3σ des Stichprobenmittelwerts. Sie schlagen an, bevor NIO-Teile entstehen.</dd>
+      <dt>Lauf / Trend</dt><dd>7 Stichproben in Folge auf einer Seite der Mittellinie (Lauf) oder 7 in Folge steigend bzw. fallend (Trend): Der Prozess verändert sich systematisch, z. B. durch Verschleiß.</dd>
+      <dt>Ppk / Cpk</dt><dd>Prozessleistung bzw. Prozessfähigkeit: Abstand des Mittelwerts zur näheren Toleranzgrenze, geteilt durch 3σ. Ab 1,33 fähig, in der Automobilindustrie oft 1,67 gefordert.</dd>
+      <dt>p-Karte / NIO-Quote</dt><dd>Prüft, ob der Anteil NIO-Teile einer Charge statistisch klar über der erlaubten Quote liegt – ein einzelnes NIO-Teil löst noch keinen Alarm aus.</dd>
       <dt>Berechneter Kanal / Dicke</dt><dd>Ein „virtueller Sensor“, der aus anderen Sensoren rechnet. Dicke = Abstand der beiden Laser − A − B: schwingt das Teil, ändern sich A und B gegenläufig, die Dicke bleibt richtig.</dd>
       <dt>Cg / Cgk (Prüfmittelfähigkeit)</dt><dd>Zeigt, ob der Sensor für eine Toleranz genau genug ist. Ein Normal wird z. B. 25-mal gemessen. Cg bewertet die Streuung, Cgk zusätzlich die Abweichung vom Normal. Beide ab 1,33: fähig.</dd>
       <dt>Auswertung in Worten</dt><dd>Kurzer Text zu jeder Messung im Archiv – ohne Schlüssel nach festen Regeln, mit API-Schlüssel von der KI (Claude), die dann auch Fragen beantwortet.</dd>
@@ -935,21 +959,22 @@ function defaultRules(d, c) {
 // ---------------------------------------------------------------------------
 // Archiv
 // ---------------------------------------------------------------------------
-function viewArchive(view) {
-  let kind = "", query = "";
-  view.innerHTML = `<div class="toolbar"><div class="seg" id="ar-kind"><button data-k="" class="on">Alle</button><button data-k="continuous">Dauermessungen</button><button data-k="single">Einzelmessreihen</button><button data-k="msa">Fähigkeit</button></div>
+function viewArchive(view, arg, params) {
+  let kind = (params && params.get("kind")) || "", query = "";
+  view.innerHTML = `<div class="toolbar"><div class="seg" id="ar-kind"><button data-k="" class="on">Alle</button><button data-k="continuous">Dauermessungen</button><button data-k="single">Einzelmessreihen</button><button data-k="msa">Fähigkeit</button><button data-k="line">Linie</button></div>
     <input type="search" id="ar-q" placeholder="Suchen nach Name, Notiz …"></div><div class="card" id="ar-list"></div>`;
   const load = async () => {
     const r = await GET(`/api/measurements?kind=${kind}&q=${encodeURIComponent(query)}`);
     $("#ar-list").innerHTML = r.measurements.length ? `<table class="table"><thead><tr><th></th><th>Messung</th><th>Art</th><th>Start</th><th>Dauer</th><th>Sensoren</th><th class="r">Ergebnis</th></tr></thead><tbody>${
       r.measurements.map((m) => `<tr class="click" data-id="${m.id}"><td><span class="dot ${m.status === "running" ? "red" : (m.summary && m.summary.verdict) || "grey"}"></span></td>
         <td><b>${esc(m.name)}</b>${m.note ? `<div class="muted small">${esc(m.note.slice(0, 80))}</div>` : ""}</td><td>${KIND_LABEL[m.kind] || m.kind}</td>
-        <td class="mono">${dt(m.started, false)}</td><td>${m.status === "running" ? '<span class="pill bad">läuft</span>' : m.kind !== "continuous" ? "–" : dur((m.ended || m.started) - m.started)}</td>
+        <td class="mono">${dt(m.started, false)}</td><td>${m.status === "running" ? '<span class="pill bad">läuft</span>' : m.kind !== "continuous" && m.kind !== "line" ? "–" : dur((m.ended || m.started) - m.started)}</td>
         <td class="small">${[...new Set(m.series.map((s) => s.device_name))].map(esc).join(", ") || "–"}</td>
-        <td class="r">${m.kind === "msa" && m.summary && m.summary.msa && m.summary.msa.cg != null ? `Cg ${num(m.summary.msa.cg, 2)} · Cgk ${num(m.summary.msa.cgk, 2)}` : m.kind !== "continuous" ? `${m.single_count} Messungen` : `${m.event_count} Auffälligkeit${m.event_count === 1 ? "" : "en"}`}${m.status === "aborted" ? '<div class="muted small">abgebrochen</div>' : ""}</td></tr>`).join("")}</tbody></table>`
+        <td class="r">${m.kind === "line" ? `${(m.summary || {}).parts ?? "–"} Teile · ${(m.summary || {}).nio ?? 0} NIO` : m.kind === "msa" && m.summary && m.summary.msa && m.summary.msa.cg != null ? `Cg ${num(m.summary.msa.cg, 2)} · Cgk ${num(m.summary.msa.cgk, 2)}` : m.kind !== "continuous" ? `${m.single_count} Messungen` : `${m.event_count} Auffälligkeit${m.event_count === 1 ? "" : "en"}`}${m.status === "aborted" ? '<div class="muted small">abgebrochen</div>' : ""}</td></tr>`).join("")}</tbody></table>`
       : '<div class="empty"><b>Keine Messungen gefunden</b>Einzelmessungen und Dauermessungen erscheinen hier automatisch.</div>';
     $$("#ar-list tr[data-id]").forEach((tr) => tr.onclick = () => location.hash = `#/messung/${tr.dataset.id}`);
   };
+  $$("#ar-kind button").forEach((b) => b.classList.toggle("on", b.dataset.k === kind));
   $$("#ar-kind button").forEach((b) => b.onclick = () => { $$("#ar-kind button").forEach((x) => x.classList.toggle("on", x === b)); kind = b.dataset.k; load(); });
   let timer; $("#ar-q").oninput = (e) => { clearTimeout(timer); timer = setTimeout(() => { query = e.target.value; load(); }, 250); };
   load();
@@ -1005,6 +1030,7 @@ function viewDetail(view, id) {
     aiPanel(m);
     const body = $("#dt-body");
     if (m.kind === "msa") { const c = renderMsa(body, m, { table: true }); charts = []; S.cleanup.push(() => c.destroy()); return; }
+    if (m.kind === "line") { renderLineDetail(body, m); charts = []; return; }
     if (m.kind === "single") { renderSingles(body, m); return; }
     const data = await GET(`/api/measurements/${id}/data?max=1500`);
     charts = [];

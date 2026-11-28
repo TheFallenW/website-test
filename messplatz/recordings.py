@@ -346,10 +346,14 @@ class RecordingManager:
 
     # -- Zusammenfassung ---------------------------------------------------------------------
 
+    line_summary: Any = None        # wird von der App gesetzt (Linienprüfung)
+
     def summary(self, mid: str) -> dict[str, Any]:
         m = self.storage.measurement(mid)
         if m is None:
             raise KeyError(mid)
+        if m["kind"] == "line" and self.line_summary:
+            return self.line_summary(mid)
         events = self.storage.events(mid)
         per_series = []
         worst = "green"

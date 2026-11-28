@@ -18,6 +18,8 @@ Was es kann:
 | Berechnete Kanäle | „virtueller Sensor“ aus anderen Sensoren, z. B. **Dicke = Abstand der Laser − A − B** (zwei Laser gegenüber); Abstand per Normal bestimmbar. Verhält sich wie jeder Sensor (Live, Grenzwerte, Einzelwert, Dauermessung, Export). Anlegen über das Sensormenü oben links |
 | Prüfmittelfähigkeit | Seite *Einzelwert* → Umschalter **Prüfmittelfähigkeit (Cg/Cgk)**: Normal 10/25/50-mal messen (von Hand oder automatisch), Cg und Cgk nach Verfahren 1, Ampel, Bericht |
 | Auswertung in Worten | bei jeder Messung im Archiv: kurzer Text mit Gesamturteil, Trend, Auffälligkeiten und Empfehlung – erscheint auch im Bericht. Ohne Schlüssel nach festen Regeln, mit API-Schlüssel von Anthropic schreibt **Claude** den Text und beantwortet Fragen zur Messung |
+| **Linienprüfung** | Sensor über dem Förderband: **jedes Teil wird automatisch erkannt und gemessen** (IO/NIO). Dazu **Qualitätsregelkarte** (x̄-s) mit Warn- und Eingriffsgrenzen aus dem Vorlauf, Regeln für Lauf und Trend, **p-Karte je Charge** (NIO-Quote statistisch geprüft), Live-**Ppk**, **Trendprognose**, **Eskalation gelb/rot**, **Quittierung mit Maßnahme**, **Chargenbericht**, Bauteiltypen (Rezepte) – siehe unten |
+| Handy & Push | Handy per **QR-Code** koppeln: Linienstatus, gelber/roter **Vollbild-Alarm** mit Ton und Vibration, Quittieren am Handy. **Push** auch bei gesperrtem Handy über die App **ntfy** |
 | Anbindung | REST-API, Live-Datenstrom, Webhook – siehe [INTEGRATION.md](INTEGRATION.md) |
 
 Zum Ausprobieren laufen **Demo-Sensoren** (in den Einstellungen abschaltbar): zwei Laser
@@ -25,7 +27,11 @@ Zum Ausprobieren laufen **Demo-Sensoren** (in den Einstellungen abschaltbar): zw
 **Dicke (Demo)**. Unter *Vorführung* lässt sich ein Stoß auslösen: beide Laser schwingen, die Dicke bleibt ruhig. Echte und
 Demo-Sensoren sind überall klar gekennzeichnet.
 
-Reiter oben: **Datenaufnahme · Einzelwert · Dauermessung · Archiv & Export · Einstellungen · Info**.
+Reiter oben: **Datenaufnahme · Einzelwert · Dauermessung · Linie · Archiv & Export · Einstellungen · Info**.
+
+Für die Linienprüfung gibt es den Demo-Sensor **Förderband (Demo)**: Bolzen mit 12 mm Höhe fahren unter
+einem Laser durch (~1,6 Teile/s). Unter *Linie → Vorführung* lassen sich Werkzeugverschleiß, ein NIO-Teil,
+mehr Streuung oder ein stehendes Band auslösen.
 
 ### Aussehen und Branding
 
@@ -73,6 +79,50 @@ Gelesen werden Prozess-, Sensorkopf- und Elektroniktemperatur sowie Emissions-/T
 **Abziehen:** Oben beim Sensor steht „Getrennt“, der Messplatz verbindet sich beim Wiedereinstecken
 selbst. Eine laufende Dauermessung notiert die Lücke (Regel „Signalverlust“).
 
+## Linienprüfung (Teile auf dem Förderband)
+
+**Einrichten:** *Linie → Neuer Bauteiltyp*: Nennmaß und Toleranz (USG/OSG), Sensor, „Höhe über dem Band“
+(Abstand Sensor–Band einmal bei leerem Band messen) und die Auslöseschwelle (etwa halbe Teilehöhe).
+Dann *Linie starten*.
+
+**So bewertet die Software** (Shewhart-Regelkarte nach DIN ISO 7870-2):
+
+| Schritt | Was passiert | Standard |
+|---|---|---|
+| Teileerkennung | Wert über der Auslöseschwelle = Teil unter dem Sensor; gemessen wird der mittlere Bereich (Kanten abgeschnitten) | 20 % je Seite |
+| IO/NIO | jedes Teil gegen USG/OSG | – |
+| Stichprobe | n aufeinanderfolgende Teile → Mittelwert x̄ und Streuung s | n = 5 |
+| Vorlauf | aus den ersten Stichproben werden Mittellinie und σ berechnet → Warngrenzen ±2σ/√n, Eingriffsgrenzen ±3σ/√n | 20–25 Stichproben |
+| Gelb – warnen | x̄ außerhalb Warngrenze · 7 in Folge auf einer Seite (Lauf) · 7 in Folge steigend/fallend (Trend) · Ppk < Mindestwert · NIO-Quote auffällig (2σ) · Prognose: Toleranz in < 10 min erreicht | |
+| Rot – eingreifen | x̄ außerhalb Eingriffsgrenze · 2 von 3 außerhalb Warngrenze · s über Eingriffsgrenze · Ppk < 1,00 · NIO-Quote der Charge statistisch klar zu hoch (3σ) · 3 NIO in Folge · Sensor liefert nichts | |
+| Charge | nach Anzahl, Zeit oder von Hand; je Charge NIO-Quote, Mittelwert, Ppk, Ampel | 500 Teile |
+
+* **NIO-Quote je Charge (p-Karte):** Ein einzelnes NIO-Teil löst keinen Alarm aus. Gemeldet wird erst,
+  wenn die Zahl der NIO-Teile bei der erlaubten Quote (z. B. 0,5 %) rein zufällig kaum vorkommen kann
+  (exakter Binomialtest). Beispiel 300 Teile bei 0,5 %: erwartet 1,5 NIO – ab 5 gelb, ab 7 rot.
+* **Ppk vs. Cpk:** Ppk („Prozessleistung“) nimmt die tatsächliche Gesamtstreuung der letzten 125 Teile,
+  Cpk die Streuung innerhalb der Stichproben (aus der Regelkarte). Üblich: ≥ 1,33, in der Automobilindustrie
+  oft ≥ 1,67. Der Ppk sinkt, bevor NIO-Teile entstehen.
+* **Ampel bleibt stehen, bis quittiert:** Auch wenn danach wieder gute Teile kommen, bleibt Gelb/Rot, bis
+  jemand die Meldung mit einer Maßnahme („Werkzeug getauscht“) quittiert. Alles steht im **Chargenbericht**.
+* Nach einer Maßnahme, die den Prozess bewusst verändert: *Regelgrenzen → Grenzen neu berechnen*.
+
+**Handy:** *Linie → Handy* → *Netzzugang einschalten* → QR-Code mit der Kamera scannen (Handy im selben
+WLAN). Windows fragt beim ersten Mal, ob Python im Netzwerk kommunizieren darf: **Private Netzwerke**
+erlauben. Die Seite zeigt den Linienstatus; bei einer Meldung wird der Bildschirm gelb/rot, mit Ton und
+Vibration (Vibration nur Android). Die **Taschenlampe** kann ein Browser nur über HTTPS und nur unter
+Android einschalten – im normalen WLAN-Betrieb (HTTP) also nicht; dafür blinkt der ganze Bildschirm.
+
+**Push bei gesperrtem Handy:** App **ntfy** (kostenlos, iPhone/Android) installieren, im Dialog mit
+*Zufällig* ein Thema erzeugen, in der App dasselbe Thema abonnieren, *Test Eingreifen*. Rot kommt mit
+höchster Priorität. Achtung: Auf dem öffentlichen ntfy.sh kann jeder mitlesen, der den Themennamen kennt –
+deshalb einen zufälligen Namen nehmen (oder einen eigenen ntfy-Server mit Zugangstoken).
+
+**Sicherheit:** Ohne Netzzugang ist das Cockpit nur am eigenen PC erreichbar. Mit Netzzugang braucht jeder
+Zugriff aus dem Netz den **Zugangsschlüssel** aus dem QR-Code (*Schlüssel erneuern* meldet alle Handys ab).
+Auch Webseiten, die im Browser des Mess-PCs geöffnet sind, kommen ohne Schlüssel nicht an die Daten.
+Die Verbindung im WLAN ist unverschlüsselt (HTTP) – nur in vertrauenswürdigen Netzen verwenden.
+
 ## KI-Auswertung einrichten (optional)
 
 1. API-Schlüssel bei Anthropic anlegen (console.anthropic.com, kostenpflichtig nach Verbrauch).
@@ -98,7 +148,8 @@ python -m unittest discover -s tests
 ```
 
 Testet Kennzahlen, Messprotokolle, Exporte, Thermo-Protokoll, die MEDAQLib-Anbindung (mit
-nachgebauter DLL) und die API – ohne Hardware.
+nachgebauter DLL), die Linienprüfung (simuliertes Förderband), Push, Zugangsschutz, QR-Code und die API –
+ohne Hardware.
 
 ## Was noch am echten Gerät zu prüfen ist
 
@@ -111,6 +162,10 @@ nachgebauter DLL) und die API – ohne Hardware.
   gleiche Messrate). Die Software rechnet beide Werte auf denselben Zeitpunkt (lineare Interpolation),
   das gleicht kleine Zeitversätze aus – bei schnellen Schwingungen bleibt Synchronisation besser.
 * **KI-Auswertung:** braucht Internet am Mess-PC; im Firmennetz ggf. Proxy/Firewall freigeben.
+* **Linienprüfung mit echtem Band:** Auslöseschwelle und Kantenabschnitt an Teileform und
+  Bandgeschwindigkeit anpassen (bei sehr kurzen Teilen ggf. Messrate erhöhen). Noch nicht eingebaut:
+  Maschinenstopp/Signalsäule über SPS (OPC UA), Foto je NIO-Teil, MES/ERP- und QDAS-Anbindung,
+  Schicht- und Linienvergleich. Eine Signalsäule lässt sich schon jetzt über den Webhook ansteuern.
 * **Einstellungen am Sensor** (Messrate, Belichtung …) für Laser/kapazitiv sind noch nicht
   eingebaut; Mittelung, Unterabtastung und Nullpunkt laufen in der Software und gelten für alle Sensoren.
 
@@ -128,9 +183,11 @@ messplatz/
     exports.py              CSV, Excel, JSON, Bericht
     stats.py                Kennzahlen, Ampel, Prüfmittelfähigkeit (Cg/Cgk)
     ai.py                   Auswertung in Worten (Regeln oder Claude-API)
+    inline.py               Linienprüfung: Teileerkennung, Regelkarte, p-Karte, Meldungen, Chargenbericht
+    qr.py                   QR-Code für die Handy-Kopplung (ohne Zusatzpakete)
     drivers/                demo.py, medaqlib.py (Laser/kapazitiv), thermo_ct.py (Pyrometer),
                             calc.py (berechnete Kanäle, sichere Formelauswertung ohne eval)
-  web/                      Oberfläche (HTML, CSS, JavaScript – ohne Build-Schritt)
+  web/                      Oberfläche (HTML, CSS, JavaScript – ohne Build-Schritt), m.html = Handy-Seite
   tests/                    Tests ohne Hardware
   data/                     entsteht beim ersten Start
 ```

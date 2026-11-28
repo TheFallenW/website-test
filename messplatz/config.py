@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import secrets
 import threading
 from pathlib import Path
 from typing import Any
@@ -29,9 +30,14 @@ DEFAULTS: dict[str, Any] = {
     "device_processing": {},              # Mittelung, Unterabtastung, Nullpunkt je Sensor
     "calc_channels": [],                  # berechnete Kanäle, z. B. Dicke = 28 - A - B (siehe drivers/calc.py)
     "ai": {"api_key": "", "model": "claude-sonnet-5-5"},   # KI-Auswertung (optional, sonst ohne KI)
+    # Linienprüfung: Rezepte (Bauteiltypen) und Benachrichtigung (ntfy-Push, ab welcher Stufe)
+    "line": {"recipes": [], "ntfy_url": "", "ntfy_token": "", "push_level": "warn"},
+    "lan_access": False,                  # True = auch im Netz erreichbar (Handy), gilt nach Neustart
+    "access_token": "",                   # Schlüssel für Zugriffe aus dem Netz (wird automatisch erzeugt)
 }
 
-SECRET_KEYS = {("ai", "api_key")}
+SECRET_KEYS = {("ai", "api_key"), ("line", "ntfy_token")}
+HIDDEN_KEYS = {"access_token"}
 
 
 class Config:
@@ -46,6 +52,9 @@ class Config:
             except (OSError, ValueError):
                 pass
         else:
+            self.save()
+        if not self.data.get("access_token"):
+            self.data["access_token"] = secrets.token_urlsafe(18)
             self.save()
 
     def get(self, key: str, default: Any = None) -> Any:
@@ -87,7 +96,10 @@ class Config:
         data = self.public()
         for section, key in SECRET_KEYS:
             sec = dict(data.get(section) or {})
-            sec[key + "_set"] = bool(sec.get(key)) or bool(os.environ.get("ANTHROPIC_API_KEY"))
+            env = bool(os.environ.get("ANTHROPIC_API_KEY")) if (section, key) == ("ai", "api_key") else False
+            sec[key + "_set"] = bool(sec.get(key)) or env
             sec.pop(key, None)
             data[section] = sec
+        for key in HIDDEN_KEYS:
+            data.pop(key, None)
         return data

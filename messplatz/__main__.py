@@ -32,7 +32,8 @@ def free_port(preferred: int) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="messplatz", description="Messplatz für Micro-Epsilon-Sensoren")
     parser.add_argument("--port", type=int, default=None, help="Port (Standard aus data/config.json, sonst 8080)")
-    parser.add_argument("--host", default="127.0.0.1", help="0.0.0.0 = auch für andere Rechner im Netz erreichbar")
+    parser.add_argument("--host", default=None, help="0.0.0.0 = auch für andere Rechner im Netz erreichbar "
+                        "(Standard: nur dieser PC, außer Netzzugang ist in den Einstellungen eingeschaltet)")
     parser.add_argument("--no-browser", action="store_true", help="Browser nicht automatisch öffnen")
     parser.add_argument("--no-demo", action="store_true", help="keine Demo-Sensoren anzeigen")
     parser.add_argument("--debug", action="store_true")
@@ -47,9 +48,12 @@ def main(argv: list[str] | None = None) -> int:
     app = App(config, storage)
     app.start()
     port = free_port(args.port or int(config.get("port", 8080)))
-    httpd = serve(app, args.host, port)
+    host = args.host or ("0.0.0.0" if config.get("lan_access") else "127.0.0.1")
+    serve(app, host, port)
     url = f"http://localhost:{port}/"
-    print(f"\n  Messplatz {__version__} läuft:  {url}")
+    print(f"\n  Sensor Cockpit {__version__} läuft:  {url}")
+    if app.lan:
+        print("  Im Netz erreichbar (Handy): Adresse und QR-Code unter Linie → Handy koppeln")
     print(f"  Daten: {DATA_DIR}")
     print("  Beenden: dieses Fenster schließen oder Strg+C\n")
     if not args.no_browser and config.get("open_browser", True):
@@ -66,7 +70,8 @@ def main(argv: list[str] | None = None) -> int:
         print("Beende …")
     finally:
         app.shutdown()
-        httpd.shutdown()
+        if app.httpd:
+            app.httpd.shutdown()
     return 0
 
 

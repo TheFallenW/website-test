@@ -40,6 +40,17 @@ CREATE TABLE IF NOT EXISTS events (
     severity TEXT, t_start REAL NOT NULL, t_end REAL, peak REAL, limit_value REAL, message TEXT);
 CREATE TABLE IF NOT EXISTS templates (
     id TEXT PRIMARY KEY, name TEXT NOT NULL, config TEXT NOT NULL, created REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS line_parts (
+    measurement_id TEXT NOT NULL, nr INTEGER NOT NULL, t REAL NOT NULL, value REAL, ok INTEGER,
+    batch INTEGER, duration REAL);
+CREATE INDEX IF NOT EXISTS line_parts_by_m ON line_parts (measurement_id, nr);
+CREATE TABLE IF NOT EXISTS line_batches (
+    measurement_id TEXT NOT NULL, idx INTEGER NOT NULL, name TEXT, t_start REAL, t_end REAL, parts INTEGER,
+    nio INTEGER, mean REAL, std REAL, ppk REAL, verdict TEXT, PRIMARY KEY (measurement_id, idx));
+CREATE TABLE IF NOT EXISTS line_alarms (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, measurement_id TEXT NOT NULL, t REAL NOT NULL, t_last REAL, count INTEGER DEFAULT 1,
+    level TEXT, rule TEXT, message TEXT, value REAL, active INTEGER DEFAULT 1, ack_t REAL, ack_by TEXT, ack_note TEXT);
+CREATE INDEX IF NOT EXISTS line_alarms_by_m ON line_alarms (measurement_id, t);
 """
 
 
@@ -59,7 +70,8 @@ class Storage:
             self.db.execute("PRAGMA journal_mode=WAL")
             # Messungen, die beim letzten Beenden noch liefen, sind abgebrochen
             self.db.execute("UPDATE measurements SET status='aborted', ended=COALESCE(ended, "
-                            "(SELECT MAX(t) FROM samples WHERE samples.measurement_id=measurements.id), started) "
+                            "(SELECT MAX(t) FROM samples WHERE samples.measurement_id=measurements.id), "
+                            "(SELECT MAX(t) FROM line_parts WHERE line_parts.measurement_id=measurements.id), started) "
                             "WHERE status='running'")
             self.db.commit()
 
@@ -99,7 +111,7 @@ class Storage:
 
     def delete_measurement(self, mid: str) -> None:
         with self._lock:
-            for table in ("samples", "singles", "events", "series"):
+            for table in ("samples", "singles", "events", "series", "line_parts", "line_batches", "line_alarms"):
                 self.db.execute(f"DELETE FROM {table} WHERE measurement_id=?", (mid,))
             self.db.execute("DELETE FROM measurements WHERE id=?", (mid,))
             self.db.commit()
@@ -231,6 +243,74 @@ class Storage:
         with self._lock:
             self.db.execute("DELETE FROM templates WHERE id=?", (tid,))
             self.db.commit()
+
+    # -- Linienprüfung -------------------------------------------------------------------
+
+    def add_part(self, mid: str, nr: int, t: float, value: float, ok: bool, batch: int, duration: float) -> None:
+        with self._lock:
+            self.db.execute("INSERT INTO line_parts VALUES (?,?,?,?,?,?,?)", (mid, nr, t, value, int(ok), batch, duration))
+            self._maybe_commit()
+
+    def line_parts(self, mid: str, last: Optional[int] = None) -> list[dict[str, Any]]:
+        with self._lock:
+            if last:
+                rows = self.db.execute("SELECT * FROM (SELECT * FROM line_parts WHERE measurement_id=? ORDER BY nr DESC "
+                                       "LIMIT ?) ORDER BY nr", (mid, last)).fetchall()
+            else:
+                rows = self.db.execute("SELECT * FROM line_parts WHERE measurement_id=? ORDER BY nr", (mid,)).fetchall()
+        return [{"nr": r["nr"], "t": r["t"], "value": r["value"], "ok": bool(r["ok"]), "batch": r["batch"],
+                 "duration": r["duration"]} for r in rows]
+
+    def add_batch(self, mid: str, idx: int, name: str, t_start: float, t_end: float, parts: int, nio: int,
+                  mean: Optional[float], std: Optional[float], ppk: Optional[float], verdict: str) -> None:
+        with self._lock:
+            self.db.execute("INSERT OR REPLACE INTO line_batches VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                            (mid, idx, name, t_start, t_end, parts, nio, mean, std, ppk, verdict))
+            self.db.commit()
+
+    def line_batches(self, mid: str) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self.db.execute("SELECT * FROM line_batches WHERE measurement_id=? ORDER BY idx", (mid,)).fetchall()
+        return [{k: r[k] for k in r.keys() if k != "measurement_id"} for r in rows]
+
+    def add_line_alarm(self, mid: str, t: float, level: str, rule: str, message: str, value: Optional[float],
+                       active: bool = True) -> int:
+        with self._lock:
+            cur = self.db.execute("INSERT INTO line_alarms (measurement_id, t, t_last, level, rule, message, value, active) "
+                                  "VALUES (?,?,?,?,?,?,?,?)", (mid, t, t, level, rule, message, value, int(active)))
+            self.db.commit()
+            return int(cur.lastrowid)
+
+    def touch_line_alarm(self, aid: int, t: float, message: str) -> None:
+        with self._lock:
+            self.db.execute("UPDATE line_alarms SET t_last=?, count=count+1, message=? WHERE id=?", (t, message, aid))
+            self._maybe_commit()
+
+    def line_alarm_inactive(self, mid: str, rule: str) -> None:
+        with self._lock:
+            self.db.execute("UPDATE line_alarms SET active=0 WHERE measurement_id=? AND rule=? AND active=1", (mid, rule))
+            self.db.commit()
+
+    def ack_line_alarm(self, aid: int, note: str, by: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            self.db.execute("UPDATE line_alarms SET ack_t=?, ack_note=?, ack_by=? WHERE id=? AND ack_t IS NULL",
+                            (time.time(), note, by, aid))
+            self.db.commit()
+            row = self.db.execute("SELECT * FROM line_alarms WHERE id=?", (aid,)).fetchone()
+        return dict(row) if row else None
+
+    def line_alarms(self, mid: str, open_only: bool = False) -> list[dict[str, Any]]:
+        with self._lock:
+            q = "SELECT * FROM line_alarms WHERE measurement_id=?" + (" AND ack_t IS NULL" if open_only else "") + " ORDER BY t DESC"
+            rows = self.db.execute(q, (mid,)).fetchall()
+        return [dict(r) for r in rows]
+
+    def _maybe_commit(self) -> None:
+        """Teile kommen schnell (mehrere pro Sekunde): höchstens einmal pro Sekunde auf die Platte schreiben."""
+        now = time.time()
+        if now - getattr(self, "_last_commit", 0.0) >= 1.0:
+            self.db.commit()
+            self._last_commit = now
 
 
 def _row(row: sqlite3.Row) -> dict[str, Any]:

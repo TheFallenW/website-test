@@ -21,7 +21,8 @@ from . import API_VERSION, __version__
 from .stats import decimate_minmax, summarize, verdict
 from .storage import Storage
 
-KIND_LABEL = {"continuous": "Dauermessung", "single": "Einzelmessreihe", "msa": "Fähigkeitsstudie (Messmittel)"}
+KIND_LABEL = {"continuous": "Dauermessung", "single": "Einzelmessreihe", "msa": "Fähigkeitsstudie (Messmittel)",
+              "line": "Linienprüfung"}
 RULE_LABEL = {"limit": "Grenzwert", "spike": "Großer Ausschlag", "deviation": "Abweichung vom Startwert",
               "signal": "Signalverlust"}
 VERDICT_LABEL = {"green": "In Ordnung", "yellow": "Beobachten", "red": "Handlungsbedarf"}
@@ -59,6 +60,14 @@ def table(storage: Storage, mid: str) -> tuple[list[str], list[list[Any]]]:
     m = storage.measurement(mid)
     if m is None:
         raise KeyError(mid)
+    if m["kind"] == "line":
+        rcp = (m.get("config") or {}).get("recipe") or {}
+        names = {b["idx"]: b["name"] for b in storage.line_batches(mid)}
+        header = ["Nr.", "Zeit", "Charge", f"{m['series'][0]['channel_name'] if m['series'] else 'Messwert'} [{rcp.get('unit', '')}]",
+                  "i.O.", "Dauer unter Sensor [s]"]
+        rows = [[p["nr"], p["t"], names.get(p["batch"], str(p["batch"])), p["value"], "ja" if p["ok"] else "nein",
+                 p["duration"]] for p in storage.line_parts(mid)]
+        return header, rows
     if m["kind"] in ("single", "msa"):
         singles = storage.singles(mid)
         keys: list[tuple[str, str]] = []
@@ -273,7 +282,11 @@ def to_json(storage: Storage, mid: str, summary: dict[str, Any]) -> bytes:
            "measurement": {k: m[k] for k in ("id", "kind", "name", "note", "tags", "status", "created", "started",
                                              "ended", "config")},
            "series": m["series"], "summary": summary, "events": storage.events(mid)}
-    if m["kind"] in ("single", "msa"):
+    if m["kind"] == "line":
+        doc["parts"] = storage.line_parts(mid)
+        doc["batches"] = storage.line_batches(mid)
+        doc["alarms"] = storage.line_alarms(mid)
+    elif m["kind"] in ("single", "msa"):
         doc["singles"] = storage.singles(mid)
     else:
         doc["samples"] = {str(s["idx"]): [list(r) for r in storage.samples(mid, s["idx"])] for s in m["series"]}

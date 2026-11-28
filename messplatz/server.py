@@ -9,7 +9,9 @@ from __future__ import annotations
 import json
 import logging
 import mimetypes
+import hmac
 import queue
+import socket
 import re
 import threading
 import time
@@ -20,7 +22,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 from urllib.parse import parse_qs, urlparse
 
-from . import API_VERSION, __version__, ai, exports
+from . import API_VERSION, __version__, ai, exports, inline, qr
 from .config import WEB_DIR, Config
 from .devices import DeviceManager
 from .drivers import DriverError
@@ -48,6 +50,9 @@ class App:
         self.storage = storage
         self.devices = DeviceManager(config)
         self.recordings = RecordingManager(self.devices, storage, config)
+        self.line = inline.LineManager(config, storage, self.devices, self.devices.bus.publish, self.phone_url)
+        self.recordings.line_summary = self.line.summary
+        self.host, self.port, self.httpd = "127.0.0.1", 0, None     # setzt serve()
         self.started = time.time()
         self.ai_url = ai.API_URL
         self.routes: list[tuple[str, re.Pattern, Callable]] = []
@@ -56,7 +61,34 @@ class App:
     def start(self) -> None:
         self.devices.start()
 
+    # -- Netz / Handy ----------------------------------------------------------------------------
+
+    @property
+    def lan(self) -> bool:
+        return self.host not in ("127.0.0.1", "localhost", "::1")
+
+    def phone_url(self) -> Optional[str]:
+        if not self.lan or not self.port:
+            return None
+        return f"http://{lan_ip()}:{self.port}/m?t={self.config.get('access_token')}"
+
+    def set_lan(self, enabled: bool) -> None:
+        """Netzzugang ein/aus: Webserver auf allen Netzwerkkarten (0.0.0.0) oder nur lokal neu starten."""
+        self.config.update({"lan_access": bool(enabled)})
+        host = "0.0.0.0" if enabled else "127.0.0.1"
+        if host == self.host or self.httpd is None:
+            return
+        old = self.httpd
+
+        def swap() -> None:
+            time.sleep(0.4)                   # Antwort auf diese Anfrage noch zustellen
+            old.shutdown()
+            old.server_close()
+            serve(self, host, self.port)
+        threading.Thread(target=swap, daemon=True).start()
+
     def shutdown(self) -> None:
+        self.line.shutdown()
         for rec in self.recordings.running():
             try:
                 self.recordings.stop(rec["id"], status="aborted")
@@ -292,8 +324,17 @@ class App:
             m = self._meas(mid)
             running = rec.status(mid) if mid in rec.active else None
             summary = m["summary"] if (m["summary"] and not running) else rec.summary(mid)
-            return {**m, "summary": summary, "events": st.events(mid), "running": running,
-                    "singles": st.singles(mid) if m["kind"] in ("single", "msa") else []}
+            out = {**m, "summary": summary, "events": st.events(mid), "running": running,
+                   "singles": st.singles(mid) if m["kind"] in ("single", "msa") else []}
+            if m["kind"] == "line":
+                parts = st.line_parts(mid)
+                rcp = {**inline.RECIPE_DEFAULTS, **((m.get("config") or {}).get("recipe") or {})}
+                out["line"] = {"batches": st.line_batches(mid), "alarms": st.line_alarms(mid),
+                               "subgroups": [[g["i"], g["t"], g["mean"], g["s"]] for g in
+                                             inline.make_subgroups([(p["t"], p["value"]) for p in parts], int(rcp["subgroup_n"]))],
+                               "parts": [[p["nr"], p["t"], p["value"], p["ok"]] for p in parts[-500:]],
+                               "running": self.line.run is not None and self.line.run.mid == mid}
+            return out
 
         @r("PATCH", "/api/measurements/{mid}")
         def edit_measurement(q, body, mid):
@@ -358,9 +399,90 @@ class App:
 
         @r("GET", "/api/measurements/{mid}/report")
         def report(q, body, mid):
-            self._meas(mid)
+            m = self._meas(mid)
+            if m["kind"] == "line":
+                html = inline.report_html(st, mid, rec.summary(mid), self.config.get("report", {}))
+                return Raw(html.encode("utf-8"), "text/html; charset=utf-8")
             html = exports.report_html(st, mid, rec.summary(mid), self.config.get("report", {}))
             return Raw(html.encode("utf-8"), "text/html; charset=utf-8")
+
+        # Linienprüfung ------------------------------------------------------------------------
+        line = self.line
+
+        def lerr(fn: Callable[[], Any]) -> Any:
+            try:
+                return fn()
+            except KeyError as exc:
+                raise ApiError(404, f"Nicht gefunden: {exc}") from exc
+            except ValueError as exc:
+                raise ApiError(400, str(exc)) from exc
+
+        @r("GET", "/api/line")
+        def line_state(q, body):
+            return line.state(full=True)
+
+        @r("GET", "/api/line/recipes")
+        def line_recipes(q, body):
+            return {"recipes": line.recipes()}
+
+        @r("POST", "/api/line/recipes")
+        def line_recipe_save(q, body):
+            did = body.get("device_id")
+            if did not in dev.devices:
+                raise ApiError(400, "Bitte einen vorhandenen Sensor wählen")
+            return lerr(lambda: line.save_recipe(body))
+
+        @r("DELETE", "/api/line/recipes/{rid}")
+        def line_recipe_delete(q, body, rid):
+            if line.run and line.run.r["id"] == rid:
+                raise ApiError(409, "Dieser Bauteiltyp läuft gerade – erst die Linie stoppen")
+            line.delete_recipe(rid)
+            return {"ok": True}
+
+        @r("POST", "/api/line/start")
+        def line_start(q, body):
+            return {"id": lerr(lambda: line.start(str(body.get("recipe_id") or ""), str(body.get("batch") or ""),
+                                                  str(body.get("note") or "")))}
+
+        @r("POST", "/api/line/stop")
+        def line_stop(q, body):
+            return {"id": line.stop()}
+
+        @r("POST", "/api/line/batch")
+        def line_batch(q, body):
+            return lerr(lambda: line.new_batch(str(body.get("name") or "")))
+
+        @r("POST", "/api/line/relimit")
+        def line_relimit(q, body):
+            lerr(line.relimit)
+            return {"ok": True}
+
+        @r("POST", "/api/line/alarms/{aid}/ack")
+        def line_ack(q, body, aid):
+            note = str(body.get("note") or "").strip()
+            if not note:
+                raise ApiError(400, "Bitte kurz eintragen, was getan wurde (z. B. „Werkzeug getauscht“)")
+            return lerr(lambda: line.ack(int(aid), note, str(body.get("by") or "")))
+
+        @r("POST", "/api/line/test")
+        def line_test(q, body):
+            return line.test_alarm("act" if body.get("level") == "act" else "warn")
+
+        @r("GET", "/api/line/pair")
+        def line_pair(q, body):
+            url = self.phone_url() or f"http://{lan_ip()}:{self.port}/m?t={self.config.get('access_token')}"
+            return {"lan": self.lan, "ip": lan_ip(), "port": self.port, "url": url, "qr_svg": qr.svg(url, scale=5)}
+
+        @r("POST", "/api/line/lan")
+        def line_lan(q, body):
+            self.set_lan(bool(body.get("enabled")))
+            return {"ok": True, "lan": bool(body.get("enabled"))}
+
+        @r("POST", "/api/line/token/renew")
+        def line_token_renew(q, body):
+            import secrets
+            self.config.update({"access_token": secrets.token_urlsafe(18)})
+            return {"ok": True}
 
         # Dauermessungen -------------------------------------------------------------------
         @r("GET", "/api/recordings")
@@ -415,7 +537,16 @@ class App:
                 if (body["ai"] or {}).get("api_key_clear"):
                     new["api_key"] = ""
                 body = {**body, "ai": new}
-            body.pop("calc_channels", None)
+            if "line" in body:
+                old = self.config.get("line", {}) or {}
+                new = {**old, **{k: v for k, v in (body["line"] or {}).items() if k in ("ntfy_url", "push_level")}}
+                if (body["line"] or {}).get("ntfy_token"):
+                    new["ntfy_token"] = str(body["line"]["ntfy_token"]).strip()
+                if (body["line"] or {}).get("ntfy_token_clear"):
+                    new["ntfy_token"] = ""
+                body = {**body, "line": new}
+            for key in ("calc_channels", "access_token", "lan_access"):
+                body.pop(key, None)
             self.config.update(body)
             data = self.config.client()
             if "demo" in body or "medaqlib_dll" in body or "medaqlib_types" in body:
@@ -455,7 +586,9 @@ class App:
 
     # -- Live-Stream ---------------------------------------------------------------------------
 
-    def stream(self, write: Callable[[str], None], alive: Callable[[], bool]) -> None:
+    def stream(self, write: Callable[[str], None], alive: Callable[[], bool], topics: str = "") -> None:
+        """topics=line: nur Linienzustand und Meldungen (leichter Strom für das Handy)."""
+        only_line = topics == "line"
         sub = self.devices.bus.subscribe()
         last_t: dict[tuple[str, str], float] = {}
         last_status = 0.0
@@ -466,9 +599,16 @@ class App:
                 while True:
                     try:
                         msg = sub.get(timeout=max(0.0, deadline - time.time()))
-                        write(_sse(msg["type"], msg["data"]))
+                        if not only_line or msg["type"].startswith("line"):
+                            write(_sse(msg["type"], msg["data"]))
                     except queue.Empty:
                         break
+                now = time.time()
+                if only_line:
+                    if now - last_status >= 1.0:
+                        last_status = now
+                        write(_sse("line", self.line.state()))
+                    continue
                 live: dict[str, Any] = {}
                 for d in list(self.devices.devices.values()):
                     if d.status != "verbunden":
@@ -499,6 +639,7 @@ class App:
                     last_status = now
                     write(_sse("devices", self.devices.public()))
                     write(_sse("recordings", self.recordings.running()))
+                    write(_sse("line", self.line.state()))
         finally:
             self.devices.bus.unsubscribe(sub)
 
@@ -523,7 +664,22 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
         def _cors(self) -> None:
             self.send_header("Access-Control-Allow-Origin", "*")
             self.send_header("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS")
-            self.send_header("Access-Control-Allow-Headers", "Content-Type")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Token")
+
+        def _authorized(self, query: dict[str, str]) -> bool:
+            """Ohne Schlüssel nur vom eigenen PC aus und nur von der eigenen Seite.
+
+            Aus dem Netz (Handy, anderer PC) oder von einer fremden Webseite (die im Browser dieses PCs
+            läuft und sonst still auf die API zugreifen könnte) ist der Zugangsschlüssel nötig."""
+            ip = self.client_address[0]
+            local = ip in ("127.0.0.1", "::1") or ip.startswith("::ffff:127.")
+            origin = self.headers.get("Origin")
+            same_origin = origin is None or urlparse(origin).netloc == (self.headers.get("Host") or "")
+            if local and same_origin:
+                return True
+            token = str(app.config.get("access_token") or "")
+            given = self.headers.get("X-Token") or query.get("t") or ""
+            return bool(token) and hmac.compare_digest(given.encode(), token.encode())
 
         def do_OPTIONS(self) -> None:  # noqa: N802
             self.send_response(204)
@@ -563,8 +719,12 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
             url = urlparse(self.path)
             path = url.path.rstrip("/") or "/"
             query = {k: v[-1] for k, v in parse_qs(url.query).items()}
+            if path.startswith("/api") and method != "OPTIONS" and not self._authorized(query):
+                return self._send(401, json.dumps({"error": "Kein Zugang: Diese Adresse braucht den Zugangsschlüssel. "
+                                                            "Im Cockpit unter Linie → Handy koppeln den QR-Code scannen."},
+                                                  ensure_ascii=False).encode(), "application/json; charset=utf-8")
             if path == "/api/stream" and method == "GET":
-                return self._stream()
+                return self._stream(query.get("topics", ""))
             if not path.startswith("/api"):
                 return self._static(path)
             try:
@@ -587,7 +747,7 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
                            "application/json; charset=utf-8")
 
         def _static(self, path: str) -> None:
-            rel = "index.html" if path in ("/", "") else path.lstrip("/")
+            rel = "index.html" if path in ("/", "") else "m.html" if path in ("/m", "/m/") else path.lstrip("/")
             file = (WEB_DIR / rel).resolve()
             inside = WEB_DIR.resolve() in file.parents
             if not inside or not file.is_file():
@@ -599,7 +759,7 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
                 ctype += "; charset=utf-8"
             self._send(200, file.read_bytes(), ctype)
 
-        def _stream(self) -> None:
+        def _stream(self, topics: str = "") -> None:
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
@@ -615,14 +775,27 @@ def make_handler(app: App) -> type[BaseHTTPRequestHandler]:
                 except OSError:
                     alive["ok"] = False
 
-            app.stream(write, lambda: alive["ok"])
+            app.stream(write, lambda: alive["ok"], topics)
             self.close_connection = True
 
     return Handler
 
 
+def lan_ip() -> str:
+    """IP-Adresse dieses PCs im lokalen Netz (es wird nichts gesendet)."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("10.254.254.254", 1))
+        return s.getsockname()[0]
+    except OSError:
+        return "127.0.0.1"
+    finally:
+        s.close()
+
+
 def serve(app: App, host: str, port: int) -> ThreadingHTTPServer:
     httpd = ThreadingHTTPServer((host, port), make_handler(app))
+    app.host, app.port, app.httpd = host, port, httpd
     httpd.daemon_threads = True
     threading.Thread(target=httpd.serve_forever, name="http", daemon=True).start()
     return httpd
